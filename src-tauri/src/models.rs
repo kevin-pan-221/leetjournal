@@ -19,6 +19,10 @@ pub struct PlanItem {
     pub kind: String,
     pub problem: Problem,
     pub estimated_minutes: i32,
+    /// Why the planner chose it, e.g. "Retry · needed hint 9 days ago".
+    pub reason: String,
+    /// A session on it was finished today.
+    pub done: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]

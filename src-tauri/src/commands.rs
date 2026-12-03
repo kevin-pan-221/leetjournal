@@ -134,31 +134,22 @@ pub fn get_today_plan(db: State<Db>) -> AppResult<TodayPlan> {
 }
 
 fn query_today_plan(conn: &rusqlite::Connection) -> AppResult<TodayPlan> {
-    let today = Local::now().date_naive().to_string();
-    // Explicit daily selections take priority, but completed solves never become
-    // due again. Include unfinished attempts, not just entirely unseen problems.
-    let choose = |kind: &str, exclude: Option<&str>| -> AppResult<Option<String>> {
-        Ok(conn.query_row(
-            "SELECT p.id FROM problems p
-             WHERE (p.is_curriculum=1 OR p.id IN (SELECT problem_id FROM daily_plan WHERE date=?1 AND kind=?2))
-               AND (?3 IS NULL OR p.id<>?3)
-               AND NOT EXISTS (SELECT 1 FROM attempts a WHERE a.problem_id=p.id AND a.completed_at IS NOT NULL AND a.outcome IN ('Easy','Solved'))
-             ORDER BY (p.id IN (SELECT problem_id FROM daily_plan WHERE date=?1 AND kind=?2)) DESC,
-               CASE WHEN ?2='Warm-up' AND p.difficulty='Easy' THEN 0 ELSE 1 END,p.order_index LIMIT 1",
-            params![today, kind, exclude], |r| r.get(0),
-        ).optional()?)
-    };
-    let main_id = choose("Main problem", None)?;
-    let warm_id = choose("Warm-up", main_id.as_deref())?;
     let mut items = Vec::new();
-    for (kind, id, estimated_minutes) in [("Warm-up", warm_id, 15), ("Main problem", main_id, 45)] {
-        if let Some(id) = id {
-            items.push(PlanItem {
-                kind: kind.into(),
-                problem: query_problem(conn, &id)?,
-                estimated_minutes,
-            });
-        }
+    for item in crate::planner::today_plan(conn, Local::now().date_naive())? {
+        let problem = query_problem(conn, &item.problem_id)?;
+        let estimated_minutes = match (item.kind.as_str(), problem.difficulty.as_str()) {
+            ("Review", _) => 20,
+            (_, "Easy") => 15,
+            (_, "Hard") => 45,
+            _ => 30,
+        };
+        items.push(PlanItem {
+            kind: item.kind,
+            problem,
+            estimated_minutes,
+            reason: item.reason,
+            done: item.done,
+        });
     }
     let xp: i32 = conn.query_row(
         "SELECT COALESCE(SUM(xp_earned),0) FROM daily_activity",
@@ -285,14 +276,79 @@ mod domain_tests {
           INSERT INTO reviews(problem_id,next_review_date,review_level) VALUES('contains-duplicate','2000-01-01',2);").unwrap();
         conn.execute("INSERT INTO daily_plan(date,kind,problem_id) VALUES(?,'Main problem','contains-duplicate')", [Local::now().date_naive().to_string()]).unwrap();
         let plan = query_today_plan(&conn).unwrap();
-        assert_eq!(plan.items.len(), 2);
+        let kinds: Vec<_> = plan.items.iter().map(|item| item.kind.as_str()).collect();
+        assert_eq!(kinds, ["Warm-up", "Main problem", "Review"]);
+        // The pinned problem was already solved, so it is replaced; it may return only as a review.
         assert!(plan
             .items
             .iter()
-            .all(|item| item.problem.id != "contains-duplicate" && item.kind != "Review"));
-        assert_ne!(plan.items[0].problem.id, plan.items[1].problem.id);
+            .filter(|item| item.kind != "Review")
+            .all(|item| item.problem.id != "contains-duplicate"));
+        assert_eq!(
+            plan.items
+                .iter()
+                .find(|item| item.kind == "Review")
+                .unwrap()
+                .problem
+                .id,
+            "contains-duplicate"
+        );
+        let ids: std::collections::HashSet<_> =
+            plan.items.iter().map(|item| &item.problem.id).collect();
+        assert_eq!(ids.len(), 3);
+        // The plan is fixed for the day.
+        let again = query_today_plan(&conn).unwrap();
+        assert_eq!(
+            again
+                .items
+                .iter()
+                .map(|item| &item.reason)
+                .collect::<Vec<_>>(),
+            plan.items
+                .iter()
+                .map(|item| &item.reason)
+                .collect::<Vec<_>>()
+        );
+        conn.execute("DELETE FROM daily_plan", []).unwrap();
         conn.execute("INSERT INTO attempts(problem_id,started_at,completed_at,outcome) SELECT id,'2026-01-01','2026-01-01','Solved' FROM problems", []).unwrap();
-        assert!(query_today_plan(&conn).unwrap().items.is_empty());
+        // Nothing left to learn: only reviews remain, and the warm-up becomes a quick refresher.
+        let plan = query_today_plan(&conn).unwrap();
+        assert!(plan.items.iter().all(|item| item.kind != "Main problem"));
+        assert!(plan.items.iter().any(|item| item.kind == "Review"));
+    }
+
+    #[test]
+    fn finishing_a_planned_problem_marks_it_done_and_keeps_it_on_the_plan() {
+        let mut conn = crate::db::test_connection();
+        let plan = query_today_plan(&conn).unwrap();
+        let main = plan
+            .items
+            .iter()
+            .find(|item| item.kind == "Main problem")
+            .unwrap()
+            .problem
+            .id
+            .clone();
+        let attempt = start_attempt_in_db(&mut conn, &main, false).unwrap();
+        finish_attempt_in_db(
+            &mut conn,
+            FinishAttemptInput {
+                attempt_id: attempt.id,
+                outcome: "Solved".into(),
+                confidence: 4,
+                notes: String::new(),
+                mistakes: vec![],
+            },
+        )
+        .unwrap();
+        let plan = query_today_plan(&conn).unwrap();
+        let item = plan
+            .items
+            .iter()
+            .find(|item| item.kind == "Main problem")
+            .unwrap();
+        assert_eq!(item.problem.id, main);
+        assert!(item.done);
     }
 
     #[test]
@@ -922,7 +978,13 @@ pub fn set_today_plan_item(
             "Problem does not exist in your library".into(),
         ));
     }
-    conn.execute("INSERT INTO daily_plan(date,kind,problem_id) VALUES(?,?,?) ON CONFLICT(date,kind) DO UPDATE SET problem_id=excluded.problem_id",params![Local::now().date_naive().to_string(),kind,problem_id])?;
+    let today = Local::now().date_naive().to_string();
+    // The same problem should not fill two slots; the planner refills the other one.
+    conn.execute(
+        "DELETE FROM daily_plan WHERE date=? AND problem_id=? AND kind<>?",
+        params![today, problem_id, kind],
+    )?;
+    conn.execute("INSERT INTO daily_plan(date,kind,problem_id,reason,auto) VALUES(?,?,?,?,0) ON CONFLICT(date,kind) DO UPDATE SET problem_id=excluded.problem_id,reason=excluded.reason,auto=0",params![today,kind,problem_id,crate::planner::PICKED_BY_YOU])?;
     drop(conn);
     get_today_plan(db)
 }

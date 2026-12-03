@@ -106,7 +106,7 @@ export default function App() {
 
   const start = async (problem: Problem, isReview = false, fromStudy = false) => {
     const returnPage: Page = fromStudy ? 'study'
-        : page === 'problems' || isReview ? 'problems'
+        : page === 'problems' || (isReview && page !== 'today') ? 'problems'
           : page === 'journal' ? 'journal' : 'today'
     try {
       await api.start(problem.id, isReview)
@@ -161,7 +161,7 @@ export default function App() {
     if (error || !dashboard || !study || !settings) {
       return <div className="error-state"><h2>LeetJournal couldn’t open</h2><p>{error}</p><button className="primary" onClick={reload}>Try again</button></div>
     }
-    if (page === 'today') return <TodayPage data={dashboard} settings={settings} study={study} active={focus} onStudy={() => setPage('study')} onStart={(problem) => start(problem)} onResume={() => { if (practiceFocus) void start(practiceFocus.attempt.problem) }} />
+    if (page === 'today') return <TodayPage data={dashboard} settings={settings} study={study} active={focus} onStudy={() => setPage('study')} onStart={(problem, isReview) => start(problem, isReview)} onResume={() => { if (practiceFocus) void start(practiceFocus.attempt.problem) }} />
     if (page === 'study') return <Suspense fallback={<div className="loading"><LoaderCircle /><p>Opening your study…</p></div>}><StudyPage state={study} onChange={setStudy} active={studyActive} animate={settings.plantAnimations} onStart={() => setPage('problems')} onReturn={() => { if (studyActive) void start(studyActive.attempt.problem, studyActive.attempt.isReview, true) }} /></Suspense>
     if (page === 'focus' || page === 'review-focus') return <FocusPage key={focus?.attempt.id} context={focus} settings={settings} obscured={logging || confirmLeave || Boolean(actionError)} onPause={pause} onFinish={(notes) => void beginReflection(notes)} onBack={() => setPage('problems')} />
     if (page === 'problems') return <LibraryPage books={books} entries={entries} onStart={(problem) => start(problem)} onReload={async () => { await reload() }} onSetToday={async (kind, problem) => { await api.setTodayItem(kind, problem.id); await reload() }} />
