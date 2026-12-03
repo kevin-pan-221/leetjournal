@@ -95,8 +95,10 @@ fn migrate(conn: &Connection) -> AppResult<()> {
       );
       CREATE TABLE IF NOT EXISTS daily_plan (
         date TEXT NOT NULL,
-        kind TEXT NOT NULL CHECK(kind IN ('Warm-up','Main problem')),
+        kind TEXT NOT NULL CHECK(kind IN ('Warm-up','Main problem','Review')),
         problem_id TEXT NOT NULL REFERENCES problems(id),
+        reason TEXT NOT NULL DEFAULT '',
+        auto INTEGER NOT NULL DEFAULT 0,
         PRIMARY KEY(date, kind)
       );
       CREATE TABLE IF NOT EXISTS problem_books (
@@ -140,6 +142,7 @@ fn migrate(conn: &Connection) -> AppResult<()> {
         conn.execute("ALTER TABLE attempts ADD COLUMN abandoned_at TEXT", [])?;
     }
     migrate_session_slots(conn)?;
+    crate::planner::migrate(conn)?;
     crate::study::migrate(conn)?;
     let defaults = [
         ("display_name", "Coder"),

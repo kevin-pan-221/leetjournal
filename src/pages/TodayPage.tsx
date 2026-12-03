@@ -11,7 +11,8 @@ interface TodayPageProps {
   study: StudyState
   onStudy: () => void
   active: FocusContext | null
-  onStart: (problem: Problem) => void
+  /** Review picks start a review session, which Study rewards separately. */
+  onStart: (problem: Problem, isReview: boolean) => void
   onResume: () => void
 }
 
@@ -19,7 +20,9 @@ const planKey = (kind: string, problemId: string) => `${kind}:${problemId}`
 
 export function TodayPage({ data, settings, study, active, onStart, onResume, onStudy }: TodayPageProps) {
   const { plan } = data
-  const main = plan.items.find((item) => item.kind === 'Main problem') ?? plan.items[0]
+  // Start on the first unfinished pick, preferring the main problem.
+  const main = plan.items.find((item) => item.kind === 'Main problem' && !item.done)
+    ?? plan.items.find((item) => !item.done) ?? plan.items[0]
   const [selectedKey, setSelectedKey] = useState(main ? planKey(main.kind, main.problem.id) : '')
   const selected = plan.items.find((item) => planKey(item.kind, item.problem.id) === selectedKey) ?? main
   const [acceptedIds, setAcceptedIds] = useState<string[]>([])
@@ -53,7 +56,7 @@ export function TodayPage({ data, settings, study, active, onStart, onResume, on
       <div className="today-grid">
         <Card className="plan-card">
           <div className="card-title"><h3>Today’s Plan</h3>{plan.items.length > 0 && <small>Select a problem</small>}</div>
-          {!plan.items.length && <p className="muted-copy">You’ve solved your curriculum. Explore another book in Library, or revisit a problem whenever you want.</p>}
+          {!plan.items.length && <p className="muted-copy">Nothing is due today. Explore another book in Library, or revisit a problem whenever you want.</p>}
           <div className="timeline">
             {plan.items.map((item, index) => {
               const itemKey = planKey(item.kind, item.problem.id)
@@ -61,17 +64,18 @@ export function TodayPage({ data, settings, study, active, onStart, onResume, on
               return (
                 <button
                   type="button"
-                  className={`plan-row ${isSelected ? 'selected' : ''}`}
+                  className={`plan-row ${isSelected ? 'selected' : ''} ${item.done ? 'done' : ''}`}
                   aria-pressed={isSelected}
                   onClick={() => setSelectedKey(itemKey)}
-                  onDoubleClick={() => onStart(item.problem)}
+                  onDoubleClick={() => onStart(item.problem, item.kind === 'Review')}
                   key={itemKey}
                 >
                   <span className="dot" />
                   <div>
-                    <small>{item.kind}</small>
+                    <small>{item.kind}{item.done && <em className="plan-done"> · ✓ Done today</em>}</small>
                     <strong>{item.problem.title}</strong>
                     <p>{item.problem.category} · ~ {item.estimatedMinutes} min{acceptedIds.includes(item.problem.id) && <em className="offline-accepted" title="Accepted by the offline judge"> · ✓ Accepted offline</em>}</p>
+                    {item.reason && <p className="plan-reason">{item.reason}</p>}
                   </div>
                   <Chip tone={item.problem.difficulty.toLowerCase()}>{item.problem.difficulty}</Chip>
                   {index < plan.items.length - 1 && <span className="line" />}
@@ -103,9 +107,9 @@ export function TodayPage({ data, settings, study, active, onStart, onResume, on
             <button
               className="primary"
               disabled={!selected}
-              onClick={() => selected && onStart(selected.problem)}
+              onClick={() => selected && onStart(selected.problem, selected.kind === 'Review')}
             >
-              <Play size={18} fill="currentColor" /> Start focus session
+              <Play size={18} fill="currentColor" /> {selected?.kind === 'Review' ? 'Start review session' : 'Start focus session'}
             </button>
           )}
         </div>

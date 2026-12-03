@@ -11,6 +11,10 @@ export interface PlanItem {
   kind: string
   problem: Problem
   estimatedMinutes: number
+  /** Why the planner picked it, e.g. "Retry · needed hint 9 days ago". */
+  reason: string
+  /** A session on it was finished today. */
+  done: boolean
 }
 
 export interface TodayPlan {

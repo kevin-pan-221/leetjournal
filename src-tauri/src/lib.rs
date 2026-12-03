@@ -7,6 +7,7 @@ mod models;
 mod offline;
 mod offline_batch;
 mod offline_images;
+mod planner;
 pub use offline_batch::prepare_existing_book;
 mod qwen;
 mod spotify;
