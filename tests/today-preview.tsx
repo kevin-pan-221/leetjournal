@@ -22,5 +22,5 @@ const study = { level: 4, crystals: 12, shelves: 3, items: [] }
 const settings = { displayName: 'Kevin' }
 createRoot(document.getElementById('root')!).render(<div className="app-shell sidebar-collapsed theme-warm-garden"><aside /><main>
   <TodayPage data={{ plan, week: [true, true, true, false, false, false, false], levelNumber: 5, levelFloorXp: 900, nextLevelXp: 1500, practicedCount: 82, problemCount: 150 } as never}
-    settings={settings as never} study={study as never} active={null} onStart={ignore} onResume={ignore} onStudy={ignore} />
+    settings={settings as never} study={study as never} active={null} onSwap={async () => {}} onStart={ignore} onResume={ignore} onStudy={ignore} />
 </main></div>)

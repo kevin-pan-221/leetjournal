@@ -1,6 +1,6 @@
-import { test } from 'node:test'
+import { after, test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, mkdirSync, copyFileSync, writeFileSync, readFileSync, readdirSync, rmSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, copyFileSync, writeFileSync, readFileSync, readdirSync, rmSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
@@ -36,6 +36,12 @@ case "$name" in
     printf '%s\\n' '#!/bin/sh' 'touch "$SETUP_TEST_ROOT/rust-installed"' > "$destination" ;;
 esac
 `
+// macOS scans every newly written executable on its first run (~0.1 s). Write the stub once
+// and link each fake tool to it, so the scan happens once per run instead of 12 times per test.
+const stubDir = mkdtempSync(join(tmpdir(), 'leetjournal setup stub '))
+after(() => rmSync(stubDir, { recursive: true, force: true }))
+const stubFile = join(stubDir, 'stub')
+writeFileSync(stubFile, stub, { mode: 0o755 })
 
 function fixture(t, options = {}) {
   const root = mkdtempSync(join(tmpdir(), 'leetjournal setup test '))
@@ -51,9 +57,9 @@ function fixture(t, options = {}) {
   writeFileSync(join(root, 'calls'), '')
   for (const name of ['uname', 'xcode-select', 'xcrun', 'node', 'npm', 'cargo', 'rustc', 'brew', 'rustup', 'curl']) {
     if (name === 'rustup' && options.SETUP_TEST_NO_RUSTUP) continue
-    writeFileSync(join(bin, name), stub, { mode: 0o755 })
+    symlinkSync(stubFile, join(bin, name))
   }
-  for (const name of ['node', 'npm']) writeFileSync(join(root, 'brew-node', 'bin', name), stub, { mode: 0o755 })
+  for (const name of ['node', 'npm']) symlinkSync(stubFile, join(root, 'brew-node', 'bin', name))
   const env = { ...process.env, PATH: `${bin}:/usr/bin:/bin`, TMPDIR: root, CARGO_HOME: join(root, 'cargo'),
     SETUP_TEST_ROOT: root, SETUP_TEST_OS: 'Darwin', SETUP_TEST_NODE: '24.0.0', SETUP_TEST_MISSING: '', SETUP_TEST_FAIL: '', ...options }
   return {

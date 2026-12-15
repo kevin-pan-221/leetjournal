@@ -11,3 +11,6 @@
 .plan-row.done .dot{background:var(--green)}
 .plan-row.done strong{color:var(--muted)}
 .plan-row .line{height:auto;bottom:-4px}
+
+.start-row .swap-pick{display:flex;align-items:center;gap:6px;align-self:stretch;padding:0 16px;border:1px solid var(--line);border-radius:12px;background:var(--paper);color:#5f5a50;cursor:pointer}
+.start-row .swap-pick:hover:not(:disabled){background:#f2ecdf}

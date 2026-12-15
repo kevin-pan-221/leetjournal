@@ -131,6 +131,7 @@ pub fn run() {
             commands::save_settings,
             commands::get_focus_context,
             commands::set_today_plan_item,
+            commands::swap_today_plan_item,
             commands::get_problem_library,
             commands::create_problem_book,
             commands::update_problem_book,

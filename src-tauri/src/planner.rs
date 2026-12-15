@@ -409,14 +409,20 @@ impl<'a> Planner<'a> {
         })
     }
 
-    /// Picks the kinds still missing today, avoiding problems and topics already on the plan.
-    pub fn fill(&self, fixed: &[(String, String)]) -> Vec<Pick> {
+    /// Picks the kinds still missing today, avoiding problems and topics already on the plan
+    /// and problems swapped away today.
+    pub fn fill(&self, fixed: &[(String, String)], skipped: &[String]) -> Vec<Pick> {
         // Problems the planner does not know about cannot be picked anyway.
         let known: Vec<&'a Candidate> = fixed
             .iter()
             .filter_map(|(_, id)| self.problems.get(id.as_str()).copied())
             .collect();
         let mut taken: HashSet<&'a str> = known.iter().map(|p| p.id.as_str()).collect();
+        taken.extend(
+            skipped
+                .iter()
+                .filter_map(|id| self.problems.get_key_value(id.as_str()).map(|(k, _)| *k)),
+        );
         let mut avoid: HashSet<&'a str> = known.iter().map(|p| p.category.as_str()).collect();
         let has = |kind: &str| fixed.iter().any(|(k, _)| k == kind);
         let mut picks = Vec::new();
@@ -471,6 +477,10 @@ fn local_date(stamp: &str) -> Option<NaiveDate> {
 }
 
 pub fn migrate(conn: &Connection) -> AppResult<()> {
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS plan_skips (date TEXT NOT NULL, problem_id TEXT NOT NULL, PRIMARY KEY(date, problem_id))",
+        [],
+    )?;
     let sql: String = conn.query_row(
         "SELECT sql FROM sqlite_master WHERE type='table' AND name='daily_plan'",
         [],
@@ -556,6 +566,22 @@ pub struct PlannedItem {
     pub done: bool,
 }
 
+/// Drops today's pick for `kind` and remembers it, so the next plan read picks something else.
+pub fn swap(conn: &Connection, today: NaiveDate, kind: &str) -> AppResult<()> {
+    let date = today.to_string();
+    let tx = conn.unchecked_transaction()?;
+    tx.execute(
+        "INSERT OR IGNORE INTO plan_skips(date,problem_id) SELECT date,problem_id FROM daily_plan WHERE date=? AND kind=?",
+        params![date, kind],
+    )?;
+    tx.execute(
+        "DELETE FROM daily_plan WHERE date=? AND kind=?",
+        params![date, kind],
+    )?;
+    tx.commit()?;
+    Ok(())
+}
+
 /// Today's plan, computed on first request of the day and then kept fixed.
 /// A problem picked by hand that was already solved on an earlier day is replaced.
 pub fn today_plan(conn: &Connection, today: NaiveDate) -> AppResult<Vec<PlannedItem>> {
@@ -578,7 +604,11 @@ pub fn today_plan(conn: &Connection, today: NaiveDate) -> AppResult<Vec<PlannedI
         )?;
     }
     fixed.retain(|(kind, _)| !stale.contains(kind));
-    for pick in planner.fill(&fixed) {
+    let skipped: Vec<String> = conn
+        .prepare("SELECT problem_id FROM plan_skips WHERE date=?")?
+        .query_map([&date], |r| r.get(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    for pick in planner.fill(&fixed, &skipped) {
         conn.execute(
             "INSERT OR IGNORE INTO daily_plan(date,kind,problem_id,reason,auto) VALUES(?,?,?,?,1)",
             params![date, pick.kind, pick.problem_id, pick.reason],
@@ -735,7 +765,7 @@ mod tests {
             sessions: vec![session("tree", "2025-12-01", "Solved")],
             unfinished: vec![],
         };
-        let picks = Planner::new(&history, day("2026-01-10")).fill(&[]);
+        let picks = Planner::new(&history, day("2026-01-10")).fill(&[], &[]);
         let kinds: Vec<_> = picks
             .iter()
             .map(|p| (p.kind, p.problem_id.as_str()))
@@ -743,6 +773,44 @@ mod tests {
         assert_eq!(
             kinds,
             vec![(MAIN, "arr"), (REVIEW, "tree"), (WARM_UP, "stack-easy")]
+        );
+    }
+
+    #[test]
+    fn swapping_a_pick_replaces_it_and_keeps_it_off_today() {
+        let conn = crate::db::test_connection();
+        let today = day("2026-03-01");
+        let main = |conn: &Connection| {
+            today_plan(conn, today)
+                .unwrap()
+                .into_iter()
+                .find(|i| i.kind == MAIN)
+                .unwrap()
+                .problem_id
+        };
+        let first = main(&conn);
+        swap(&conn, today, MAIN).unwrap();
+        let second = main(&conn);
+        swap(&conn, today, MAIN).unwrap();
+        let third = main(&conn);
+        assert!(first != second && first != third && second != third);
+        let ids: Vec<_> = today_plan(&conn, today)
+            .unwrap()
+            .into_iter()
+            .map(|i| i.problem_id)
+            .collect();
+        assert!(!ids.contains(&first) && !ids.contains(&second));
+        // Skips last one day only.
+        let tomorrow = today.succ_opt().unwrap();
+        assert!(today_plan(&conn, tomorrow).is_ok());
+        assert_eq!(
+            conn.query_row(
+                "SELECT COUNT(*) FROM plan_skips WHERE date=?",
+                [tomorrow.to_string()],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
+            0
         );
     }
 
@@ -791,7 +859,7 @@ mod preview {
         for offset in 0..7 {
             let today = start + chrono::Duration::days(offset);
             println!("{today}");
-            for pick in super::Planner::new(&history, today).fill(&[]) {
+            for pick in super::Planner::new(&history, today).fill(&[], &[]) {
                 println!(
                     "  {:<13} {:<45} {}",
                     pick.kind, pick.problem_id, pick.reason

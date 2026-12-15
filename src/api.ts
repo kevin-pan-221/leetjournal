@@ -65,6 +65,7 @@ export const api = {
   settings: () => invoke<AppSettings>('get_settings'),
   saveSettings: (settings: AppSettings) => invoke<AppSettings>('save_settings', { settings }),
   focusContext: (isReview = false) => invoke<FocusContext | null>('get_focus_context', { isReview }),
+  swapTodayItem: (kind: string) => invoke<TodayPlan>('swap_today_plan_item', { kind }),
   setTodayItem: (kind: 'Warm-up' | 'Main problem', problemId: string) =>
     invoke<TodayPlan>('set_today_plan_item', { kind, problemId }),
   library: () => invoke<ProblemBook[]>('get_problem_library'),

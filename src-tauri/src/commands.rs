@@ -990,6 +990,13 @@ pub fn set_today_plan_item(
 }
 
 #[tauri::command]
+pub fn swap_today_plan_item(kind: String, db: State<Db>) -> AppResult<TodayPlan> {
+    let conn = db.0.lock().unwrap();
+    crate::planner::swap(&conn, Local::now().date_naive(), &kind)?;
+    query_today_plan(&conn)
+}
+
+#[tauri::command]
 pub fn get_problem_library(db: State<Db>) -> AppResult<Vec<ProblemBook>> {
     let conn = db.0.lock().unwrap();
     let mut stmt=conn.prepare("SELECT b.id,b.title,b.subtitle,b.description,b.accent,b.built_in,
