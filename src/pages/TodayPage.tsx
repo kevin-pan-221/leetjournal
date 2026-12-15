@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { ChevronRight, Flame, Play, Sparkles } from 'lucide-react'
+import { ChevronRight, Flame, Play, Shuffle, Sparkles } from 'lucide-react'
 import type { AppSettings, Dashboard, FocusContext, Problem } from '../domain'
 import type { StudyState } from '../study/types'
 import { api } from '../api'
@@ -14,11 +14,13 @@ interface TodayPageProps {
   /** Review picks start a review session, which Study rewards separately. */
   onStart: (problem: Problem, isReview: boolean) => void
   onResume: () => void
+  /** Replace today's pick of this kind with the planner's next choice. */
+  onSwap: (kind: string) => Promise<void>
 }
 
 const planKey = (kind: string, problemId: string) => `${kind}:${problemId}`
 
-export function TodayPage({ data, settings, study, active, onStart, onResume, onStudy }: TodayPageProps) {
+export function TodayPage({ data, settings, study, active, onStart, onResume, onStudy, onSwap }: TodayPageProps) {
   const { plan } = data
   // Start on the first unfinished pick, preferring the main problem.
   const main = plan.items.find((item) => item.kind === 'Main problem' && !item.done)
@@ -26,13 +28,16 @@ export function TodayPage({ data, settings, study, active, onStart, onResume, on
   const [selectedKey, setSelectedKey] = useState(main ? planKey(main.kind, main.problem.id) : '')
   const selected = plan.items.find((item) => planKey(item.kind, item.problem.id) === selectedKey) ?? main
   const [acceptedIds, setAcceptedIds] = useState<string[]>([])
+  const [swapping, setSwapping] = useState(false)
   useEffect(() => { let alive = true; void api.offlineAccepted().then(ids => { if (alive) setAcceptedIds(ids) }).catch(() => {}); return () => { alive = false } }, [])
   const hour = new Date().getHours()
   const greeting = hour < 12 ? 'Good morning' : hour < 18 ? 'Good afternoon' : 'Good evening'
 
   useEffect(() => {
     if (selectedKey && !plan.items.some((item) => planKey(item.kind, item.problem.id) === selectedKey)) {
-      setSelectedKey(main ? planKey(main.kind, main.problem.id) : '')
+      // After a swap, stay on the same slot.
+      const sameKind = plan.items.find((item) => selectedKey.startsWith(`${item.kind}:`)) ?? main
+      setSelectedKey(sameKind ? planKey(sameKind.kind, sameKind.problem.id) : '')
     }
   }, [plan.items, selectedKey, main?.kind, main?.problem.id])
 
@@ -112,6 +117,10 @@ export function TodayPage({ data, settings, study, active, onStart, onResume, on
               <Play size={18} fill="currentColor" /> {selected?.kind === 'Review' ? 'Start review session' : 'Start focus session'}
             </button>
           )}
+          {!active && selected && !selected.done && <button className="swap-pick" disabled={swapping} title={`Pick a different ${selected.kind.toLowerCase()} for today`}
+            onClick={() => { setSwapping(true); void onSwap(selected.kind).finally(() => setSwapping(false)) }}>
+            <Shuffle size={15} />{swapping ? 'Swapping…' : 'Swap'}
+          </button>}
         </div>
       </div>
     </div>
