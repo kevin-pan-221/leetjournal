@@ -19,14 +19,18 @@ const trace = (event: string) => { if (import.meta.env.DEV) ((globalThis as { __
 const createWorker = () => new Worker(new URL(`${import.meta.env.BASE_URL}offline-runner.js`, document.baseURI), { type: 'module' })
 
 // One spare worker loads Python in the background while an offline editor is open, so Run and Submit
-// start immediately. Each run still consumes its own worker; a new spare is made once the run ends.
-interface Spare { worker: Worker; failed: boolean }
+// start immediately. A run that finishes normally hands its warm worker back as the next spare, so
+// back-to-back runs skip the ~1 s Python load. Timeouts, crashes and Stop discard the worker.
+// shortcut: user code that mutates shared modules (e.g. patches `collections`) leaks into later runs
+// until the worker is recycled; recycle after every run if that ever matters.
+const MAX_REUSES = 25
+interface Spare { worker: Worker; failed: boolean; uses: number }
 let spare: Spare | null = null
 let warmers = 0
 let release: ReturnType<typeof setTimeout> | undefined
 function makeSpare(): Spare {
   trace('create spare')
-  const made: Spare = { worker: createWorker(), failed: false }
+  const made: Spare = { worker: createWorker(), failed: false, uses: 0 }
   made.worker.onmessage = ({ data }) => { if (data?.type === 'load-failed') made.failed = true }
   made.worker.onerror = () => { made.failed = true }
   return made
@@ -48,22 +52,36 @@ export function keepPythonWarm() {
   }
 }
 
-function takeWorker() {
+function takeWorker(): Spare {
   const taken = spare
   spare = null
-  if (taken && !taken.failed) { trace('use spare'); return taken.worker }
+  if (taken && !taken.failed) { trace(`use spare (uses ${taken.uses})`); return taken }
   taken?.worker.terminate()
   trace('create worker')
-  return createWorker()
+  return { worker: createWorker(), failed: false, uses: 0 }
 }
 
 function startWorker(payload: unknown, limitMs: number, on: WorkerEvents) {
-  const worker = takeWorker()
+  const taken = takeWorker()
+  const { worker } = taken
   let stopped = false
   let ready = false
   let timer: ReturnType<typeof setTimeout>
   // Load the next spare once this run has ended, so it never competes with the code being timed.
-  const stop = () => { stopped = true; clearTimeout(timer); worker.terminate(); setTimeout(replenish) }
+  const stop = (reuse = false) => {
+    stopped = true
+    clearTimeout(timer)
+    if (reuse && warmers > 0 && !spare && taken.uses + 1 < MAX_REUSES) {
+      const next: Spare = { worker, failed: false, uses: taken.uses + 1 }
+      worker.onmessage = null
+      worker.onerror = () => { next.failed = true }
+      spare = next
+      trace('reuse worker')
+    } else {
+      worker.terminate()
+      setTimeout(replenish)
+    }
+  }
   const fail = (message: string, kind: Parameters<WorkerEvents['failure']>[1]) => { trace(`fail ${kind} stopped=${stopped}`); if (!stopped) { stop(); on.failure(message, kind) } }
   timer = setTimeout(() => fail('Python could not start within 30 seconds. Try again.', 'start'), 30_000)
   worker.onmessage = ({ data }) => {
@@ -75,12 +93,12 @@ function startWorker(payload: unknown, limitMs: number, on: WorkerEvents) {
       timer = setTimeout(() => fail(`Stopped: the local run exceeded ${limitMs / 1000} seconds.`, 'timeout'), limitMs)
       on.ready()
     } else if (data.type === 'progress' && Number.isInteger(data.index)) on.progress?.(data.index)
-    else if (data.type === 'result') { stop(); on.result(data.results) }
+    else if (data.type === 'result') { stop(true); on.result(data.results) }
     else if (data.type === 'error') fail(typeof data.error === 'string' ? data.error.slice(0, 4000) : 'Python execution failed.', data.overflow ? 'overflow' : 'error')
   }
   worker.onerror = event => fail(event.message || 'Python could not start. Try reopening LeetJournal.', 'start')
   try { worker.postMessage(payload); trace('posted payload') } catch (error) { trace(`post failed ${String(error)}`); stop(); throw error }
-  return stop
+  return () => stop()
 }
 
 export function runPython(code: string, tests: LocalTest[], metadata: MethodMetadata, judge: JudgeSpec | null,

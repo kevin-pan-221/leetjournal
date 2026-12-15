@@ -8,13 +8,15 @@ const loading = (async () => {
     stdout: () => {}, stderr: () => {} })
   const response = await fetch(new URL('./offline-harness.py', self.location.href))
   if (!response.ok) throw new Error('Bundled test runner is missing. Reinstall LeetJournal.')
-  return { python, harness: await response.text() }
+  return { python, harness: await response.text(), recursionLimit: python.runPython('import sys; sys.getrecursionlimit()') }
 })()
 // A load failure is reported when a payload arrives; tell an idle owner too so it can replace this worker.
 loading.then(() => self.postMessage({ type: 'loaded' }), () => self.postMessage({ type: 'load-failed' }))
 self.onmessage = async ({ data }) => {
   try {
-    const { python, harness } = await loading
+    const { python, harness, recursionLimit } = await loading
+    // A worker can serve several runs; undo the one interpreter setting solutions commonly change.
+    python.runPython(`sys.setrecursionlimit(${recursionLimit})`)
     self.postMessage({ type: 'ready' })
     python.globals.set('_offline_payload', JSON.stringify(data))
     await python.runPythonAsync(harness)
